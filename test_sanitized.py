@@ -1,4 +1,4 @@
-﻿"""Synthetic-only tests for the isolated application."""
+"""Synthetic-only tests for the isolated application."""
 import io
 import os
 import re
@@ -7,13 +7,14 @@ import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
-from contextlib import closing
+from contextlib import closing, redirect_stdout
 from unittest.mock import patch
 
 from werkzeug.security import check_password_hash
 
 import app
 import database
+from security_scan import main as scan_release
 from security_scan import read_allowlist, scan
 
 URL = "https://localhost"
@@ -184,9 +185,105 @@ class SanitizedTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             read_allowlist(b"../private.sqlite3\n")
 
+    def test_dependency_floors_are_enforced_at_startup(self):
+        for package, rejected in (("Flask", "3.1.2"), ("Werkzeug", "3.1.8"), ("Werkzeug", "4.0.0")):
+            with self.subTest(package=package, version=rejected):
+                with patch.object(app, "version", side_effect=lambda name: rejected if name == package else "3.1.9"):
+                    with self.assertRaisesRegex(RuntimeError, package):
+                        app.create_app()
+
+    def test_static_files_have_only_one_fixed_path(self):
+        rules = {rule.rule for rule in self.app.url_map.iter_rules() if rule.rule.startswith("/static")}
+        self.assertEqual(rules, {"/static/portfolio.css"})
+        with self.get("/static/portfolio.css") as response:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.mimetype, "text/css")
+        self.assertEqual(self.get("/static/unlisted-fixture.css").status_code, 404)
+
+    def test_session_responses_vary_on_cookie_and_are_not_cached(self):
+        self.assertEqual(self.login().status_code, 303)
+        for route in ("/dashboard", "/ingest", "/diagnostics"):
+            with self.subTest(route=route):
+                response = self.get(route)
+                self.assertIn("cookie", {value.strip().lower() for value in response.headers["Vary"].split(",")})
+                self.assertEqual(response.headers["Cache-Control"], "no-store")
+
+
+class ReleaseScannerTests(unittest.TestCase):
+    HEAD = "a" * 40
+    FIXTURE = "b" * 40
+    ALLOW = "c" * 40
+    MANIFEST = b"fixture.txt\nrelease-allowlist.txt\n"
+    FAKE_TOKEN = b"ghp_" + b"X" * 36
+
+    def run_scanner(self, args, git_replies):
+        output = io.StringIO()
+        with (
+            patch("sys.argv", ["security_scan.py", *args]),
+            patch.dict(os.environ),
+            patch("security_scan.run_git", side_effect=lambda *cmd: git_replies[cmd]),
+            redirect_stdout(output),
+        ):
+            os.environ.pop("MEDICAL_PROHIBITED_BLOBS_FILE", None)
+            status = scan_release()
+        return int(status), output.getvalue()
+
+    def committed_replies(self, fixture=b"Synthetic fixture\n", extra=b""):
+        inventory = (
+            f"100644 blob {self.FIXTURE}\tfixture.txt\0"
+            f"100644 blob {self.ALLOW}\trelease-allowlist.txt\0"
+        ).encode()
+        return {
+            ("rev-parse", "--verify", "HEAD^{commit}"): self.HEAD.encode(),
+            ("ls-tree", "-r", "-z", "--full-tree", self.HEAD): inventory + extra,
+            ("cat-file", "blob", self.FIXTURE): fixture,
+            ("cat-file", "blob", self.ALLOW): self.MANIFEST,
+        }
+
+    def staged_replies(self, changed=b"fixture.txt\0", manifest=None):
+        index = (
+            f"100644 {self.FIXTURE} 0\tfixture.txt\0"
+            f"100644 {self.ALLOW} 0\trelease-allowlist.txt\0"
+        ).encode()
+        return {
+            ("show", "HEAD:release-allowlist.txt"): self.MANIFEST,
+            ("cat-file", "blob", ":release-allowlist.txt"): manifest or self.MANIFEST,
+            ("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"): changed,
+            ("ls-files", "-z", "--stage"): index,
+            ("cat-file", "blob", ":fixture.txt"): self.FAKE_TOKEN,
+        }
+
+    def test_committed_release_checks_exact_inventory(self):
+        status, output = self.run_scanner(["--committed"], self.committed_replies())
+        self.assertEqual(status, 0)
+        self.assertIn("Files checked: 2", output)
+        extra = f"100644 blob {self.FIXTURE}\tunlisted.txt\0".encode()
+        status, output = self.run_scanner(["--committed"], self.committed_replies(extra=extra))
+        self.assertEqual(status, 1)
+        self.assertIn("Committed inventory differs", output)
+
+    def test_committed_findings_report_category_without_value(self):
+        status, output = self.run_scanner(["--committed"], self.committed_replies(self.FAKE_TOKEN))
+        self.assertEqual(status, 1)
+        self.assertIn("provider_key", output)
+        self.assertNotIn(self.FAKE_TOKEN.decode(), output)
+
+    def test_staged_scanner_refuses_unreviewed_paths_and_manifest_changes(self):
+        fixtures = (
+            self.staged_replies(changed=b"release-allowlist.txt\0unlisted.txt\0"),
+            self.staged_replies(changed=b"release-allowlist.txt\0", manifest=b"release-allowlist.txt\n"),
+        )
+        for replies in fixtures:
+            status, output = self.run_scanner(["--staged"], replies)
+            self.assertEqual(status, 1)
+            self.assertIn("outside the reviewed release allowlist", output)
+
+    def test_staged_scanner_checks_index_bytes(self):
+        status, output = self.run_scanner(["--staged"], self.staged_replies())
+        self.assertEqual(status, 1)
+        self.assertIn("provider_key", output)
+        self.assertNotIn(self.FAKE_TOKEN.decode(), output)
+
 
 if __name__ == "__main__":
     unittest.main()
-
-
-

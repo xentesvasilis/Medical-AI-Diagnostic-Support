@@ -1,13 +1,15 @@
-﻿"""Local synthetic-only decision-support shell. No models or providers are loaded."""
+"""Local synthetic-only decision-support shell. No models or providers are loaded."""
 import argparse
 import hmac
 import os
 import re
 import secrets
 from datetime import timedelta
+from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 
 from flask import (
-    Flask, abort, redirect, render_template, request, session, url_for,
+    Flask, abort, redirect, render_template, request, send_file, session, url_for,
 )
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
 
@@ -16,14 +18,26 @@ import database
 MAX_DOCUMENT = 256 * 1024
 
 
+def require_supported_dependencies():
+    for package, minimum in (("Flask", (3, 1, 3)), ("Werkzeug", (3, 1, 9))):
+        try:
+            installed = version(package)
+        except PackageNotFoundError:
+            raise RuntimeError("Install the reviewed dependency lock before startup.") from None
+        match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?(?:\.post\d+)?", installed)
+        if not match or not minimum <= tuple(int(part or 0) for part in match.groups()) < (4, 0, 0):
+            raise RuntimeError(f"{package} is outside the supported range. Install the reviewed dependency lock.")
+
+
 def create_app(config=None):
+    require_supported_dependencies()
     key = os.getenv("APP_SECRET_KEY", "")
     if len(key) < 43 or len(set(key)) < 16 or re.search(
         r"(?i)^(?:change|replace|placeholder|your[_-]|dev[_-])", key
     ):
         raise RuntimeError("Set APP_SECRET_KEY to a securely generated local secret")
 
-    app = Flask(__name__, template_folder="sanitized_templates")
+    app = Flask(__name__, template_folder="sanitized_templates", static_folder=None)
     app.config.from_mapping(
         SECRET_KEY=key,
         SESSION_COOKIE_HTTPONLY=True,
@@ -78,6 +92,11 @@ def create_app(config=None):
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         return response
+
+    @app.get("/static/portfolio.css")
+    def portfolio_styles():
+        path = Path(app.root_path) / "static" / "portfolio.css"
+        return send_file(path, mimetype="text/css")
 
     @app.get("/")
     def home():
@@ -176,5 +195,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-

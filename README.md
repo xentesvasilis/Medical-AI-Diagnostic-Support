@@ -29,20 +29,73 @@ In the private research design, local text is converted to TF-IDF features and e
 
 ## Run the synthetic demo
 
-Requirements are Python 3.12, an isolated virtual environment, and a trusted local development TLS certificate and key for `localhost`. Place the certificate and key under the ignored `instance/` directory. Use a disposable local environment and only synthetic inputs. The project does not load `.env` automatically.
+The validated setup uses **64-bit CPython 3.12 on Windows**. Use a fresh local virtual environment and an approved OpenSSL 3 installation available as `openssl`. The [hash-locked dependency file](requirements-lock-windows-py312.txt) pins the tested Windows wheels, including Flask 3.1.3 and Werkzeug 3.1.9. Other Python versions and platforms are outside this validation.
 
-Windows PowerShell:
+### Install the locked dependencies
+
+Run these commands from the repository root in PowerShell:
 
 ~~~powershell
+python -c "import platform, struct, sys; assert sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 12) and platform.machine().lower() in ('amd64', 'x86_64') and struct.calcsize('P') == 8"
+if ($LASTEXITCODE -ne 0) { throw 'Use 64-bit Windows CPython 3.12.' }
 python -m venv .venv
+if ($LASTEXITCODE -ne 0) { throw 'Virtual environment creation failed.' }
 $py = '.\.venv\Scripts\python.exe'
-& $py -m pip install -r requirements-sanitized.txt
-$env:APP_SECRET_KEY = & $py -c "import secrets; print(secrets.token_urlsafe(48))"
-& $py -B seed_demo.py
-& $py -m app --cert instance/localhost.crt --key instance/localhost.key
+& $py -m pip install --require-hashes --only-binary=:all: -r requirements-lock-windows-py312.txt
+if ($LASTEXITCODE -ne 0) { throw 'Locked installation failed.' }
 ~~~
 
-On macOS or Linux, activate the virtual environment before running the equivalent Python commands, and export the generated signing secret into the active shell. Keep the signing secret and password local. Provision the synthetic account once per demo database.
+### Create a localhost TLS certificate
+
+Generate a short-lived certificate for this demo in the ignored `instance/` directory. If you already have an approved certificate and key for `localhost`, set `$cert` and `$key` to those paths instead of generating them. For the health check, use the public certificate of their issuing CA as the `cafile`. Keep the private key local.
+
+~~~powershell
+$local = New-Item -ItemType Directory -Path instance -Force
+$cert = Join-Path $local.FullName 'localhost.crt'
+$key = Join-Path $local.FullName 'localhost.key'
+if ((Test-Path -LiteralPath $cert) -or (Test-Path -LiteralPath $key)) {
+    throw 'A demo certificate or key already exists. Review the existing files first.'
+}
+openssl req -x509 -newkey rsa:2048 -sha256 -days 7 -noenc -subj '/CN=localhost' `
+    -addext 'subjectAltName=DNS:localhost' `
+    -addext 'basicConstraints=critical,CA:FALSE' `
+    -addext 'extendedKeyUsage=serverAuth' `
+    -keyout $key -out $cert
+if ($LASTEXITCODE -ne 0) { throw 'Certificate generation failed.' }
+~~~
+
+The health check below trusts this exact certificate for that Python process and checks the hostname. For browser use, use an already trusted local certificate or explicitly trust the public certificate you just generated. Where permitted, browsers that use the Windows certificate store can use the current-user store. Verify the subject and fingerprint and approve the Windows prompt yourself. This step changes trust for applications using that user's Windows store, so remove the temporary entry after the demo. [OpenSSL certificate command](https://docs.openssl.org/master/man1/openssl-req/) · [Windows certificate import](https://learn.microsoft.com/en-us/powershell/module/pki/import-certificate)
+
+~~~powershell
+# Optional browser trust, after review and approval.
+openssl x509 -in $cert -noout -subject -fingerprint -sha256
+$publicCert = Join-Path $local.FullName 'localhost.cer'
+openssl x509 -in $cert -outform DER -out $publicCert
+if ($LASTEXITCODE -ne 0) { throw 'Public certificate conversion failed.' }
+$demoTrust = Import-Certificate -FilePath $publicCert -CertStoreLocation 'Cert:\CurrentUser\Root'
+~~~
+
+If you imported the generated certificate, remove only that entry when finished: `Remove-Item -LiteralPath "Cert:\CurrentUser\Root\$($demoTrust.Thumbprint)"`. Keep certificate verification enabled.
+
+### Start the server and try the fixture
+
+Set the generated signing secret in the current shell. The demo reads environment variables from the shell and does not load `.env` automatically. Provision the synthetic account once per demo database. The password prompt requires a local interactive terminal.
+
+~~~powershell
+$env:APP_SECRET_KEY = & $py -c "import secrets; print(secrets.token_urlsafe(48))"
+& $py -B seed_demo.py
+if ($LASTEXITCODE -ne 0) { throw 'Synthetic account provisioning failed.' }
+& $py -m app --cert $cert --key $key
+~~~
+
+With the server running, open a second PowerShell window at the repository root:
+
+~~~powershell
+$py = '.\.venv\Scripts\python.exe'
+& $py -c "import ssl, urllib.request; tls = ssl.create_default_context(cafile='instance/localhost.crt'); opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=tls)); response = opener.open('https://localhost:5443/health', timeout=5); print(response.status, response.read().decode())"
+~~~
+
+The expected response is HTTP 200 with `application: ready`, `diagnostic_models: unavailable`, and `mode: synthetic-only`.
 
 1. Open `https://localhost:5443` and sign in with the synthetic account.
 2. Open **Document intake**, select [the fictional text fixture](fixtures/fictional-intake.txt), check the synthetic-content confirmation, and validate it.
@@ -55,9 +108,12 @@ On macOS or Linux, activate the virtual environment before running the equivalen
 ~~~powershell
 & $py -B -m unittest -v test_sanitized
 & $py -B security_scan.py
+& $py -B security_scan.py --staged
+& $py -B security_scan.py --committed
 ~~~
 
-The offline scanner checks the exact release inventory, source patterns, and the approved screenshots. To enable the optional staged scanner in a local clone, run `git config core.hooksPath .githooks`. See [the file inventory](release-allowlist.txt) and [publication requirements](docs/publication.md).
+The default scan inspects allowlisted files in the working tree. Use `--staged` to validate the Git index before committing and `--committed` to validate the release tree and file contents in `HEAD`. The staged and committed scans require the Git file inventory to match the allowlist. To enable the optional staged scanner in a local clone, run `git config core.hooksPath .githooks`. See [the file inventory](release-allowlist.txt) and [publication requirements](docs/publication.md).
+
 
 ## Limitations and disclaimer
 

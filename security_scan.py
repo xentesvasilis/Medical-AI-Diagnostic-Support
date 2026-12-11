@@ -21,15 +21,21 @@ FINDINGS = {
 
 
 def run_git(*args):
-    return subprocess.check_output(["git", "-C", str(ROOT), *args], stderr=subprocess.DEVNULL)
+    env = dict(os.environ, GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_OPTIONAL_LOCKS="0")
+    return subprocess.check_output(
+        ["git", "-C", str(ROOT), *args], env=env, stderr=subprocess.DEVNULL,
+    )
 
 
 def read_allowlist(payload):
-    names = {line for line in payload.decode("utf-8-sig").splitlines() if line}
+    try:
+        names = {line for line in payload.decode("utf-8-sig").splitlines() if line}
+    except UnicodeError:
+        raise ValueError("Invalid release allowlist") from None
     if not names or any(
         not re.fullmatch(r"[A-Za-z0-9._/-]+", name)
         or name.startswith("/") or Path(name).as_posix() != name
-        or any(p in {"..", ".git", "instance", ".venv", "__pycache__"} for p in Path(name).parts)
+        or any(p.casefold() in {"..", ".git", "instance", ".venv", "__pycache__"} for p in Path(name).parts)
         for name in names
     ):
         raise ValueError("Invalid release allowlist")
@@ -102,15 +108,43 @@ def scan_asset(name, payload):
     return scan(payload)
 
 
-
-
 def git_blob_id(payload):
     return hashlib.sha1(f"blob {len(payload)}\0".encode() + payload).hexdigest()
 
 
+def committed_release():
+    """Read the exact inventory and blob IDs for one resolved commit."""
+    head = run_git("rev-parse", "--verify", "HEAD^{commit}").decode("ascii").strip()
+    entries = {}
+    for entry in run_git("ls-tree", "-r", "-z", "--full-tree", head).split(b"\0"):
+        if not entry:
+            continue
+        metadata, raw_name = entry.split(b"\t", 1)
+        mode, kind, oid = metadata.split()
+        if kind != b"blob" or mode not in (b"100644", b"100755"):
+            raise ValueError("Committed inventory contains a non-file Git entry.")
+        try:
+            name = raw_name.decode("utf-8")
+        except UnicodeError:
+            raise ValueError("Committed inventory contains an invalid filename.") from None
+        entries[name] = oid.decode("ascii")
+
+    if ALLOWLIST.name not in entries:
+        raise ValueError("The committed release allowlist is missing.")
+    allow = read_allowlist(run_git("cat-file", "blob", entries[ALLOWLIST.name]))
+    if set(entries) != allow:
+        raise ValueError("Committed inventory differs from the release allowlist.")
+    return entries
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--staged", action="store_true")
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument("--staged", action="store_true", help="Check staged paths and index inventory.")
+    scope.add_argument(
+        "--committed", action="store_true",
+        help="Check every blob in HEAD and require exact equality with its release allowlist.",
+    )
     parser.add_argument("--prohibited-blobs", type=Path, default=os.getenv("MEDICAL_PROHIBITED_BLOBS_FILE"))
     args = parser.parse_args()
     deny = set()
@@ -118,31 +152,50 @@ def main():
         deny = set(args.prohibited_blobs.read_text(encoding="ascii").split())
         if not deny or any(not re.fullmatch(r"[0-9a-f]{40}", oid) for oid in deny):
             raise ValueError("Invalid prohibited blob list")
-    if args.staged:
-        # Trust the allowlist already present in HEAD. During first installation use
-        # the reviewed staged allowlist and scan every allowlisted staged file.
+    if args.committed:
         try:
-            allow = read_allowlist(run_git("show", "HEAD:release-allowlist.txt"))
-            files = set(run_git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z").decode().split("\0")) - {""}
+            entries = committed_release()
         except subprocess.CalledProcessError:
-            allow = read_allowlist(run_git("show", ":release-allowlist.txt"))
-            files = allow
-        staged = set(run_git("diff","--cached","--name-only","--diff-filter=ACMRT","-z").decode().split("\0")) - {""}
-        if staged - allow:
-            print("Staged paths outside the reviewed release allowlist.")
+            print("Unable to read the committed release from Git.")
             return 1
-        modes = {
-            entry.split(b"\t", 1)[1].decode("utf-8"): entry.split(b" ", 1)[0]
-            for entry in run_git("ls-files", "-z", "--stage").split(b"\0") if entry
-        }
+        except ValueError as exc:
+            print(exc)
+            return 1
+        files = set(entries)
 
-        if set(modes) != allow:
-            print("Staged inventory differs from the release allowlist.")
+        def read(name):
+            return run_git("cat-file", "blob", entries[name])
+    elif args.staged:
+        try:
+            proposed = read_allowlist(run_git("cat-file", "blob", ":release-allowlist.txt"))
+            try:
+                allow = read_allowlist(run_git("show", "HEAD:release-allowlist.txt"))
+            except subprocess.CalledProcessError:
+                allow = proposed
+                files = allow
+            else:
+                changed = run_git("diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z")
+                files = set(changed.decode("utf-8").split("\0")) - {""}
+            if files - allow or proposed != allow:
+                print("Staged paths or manifest changes outside the reviewed release allowlist.")
+                return 1
+            modes = {}
+            for entry in run_git("ls-files", "-z", "--stage").split(b"\0"):
+                if not entry:
+                    continue
+                metadata, name = entry.split(b"\t", 1)
+                mode, _, stage = metadata.split()
+                if mode not in (b"100644", b"100755") or stage != b"0":
+                    raise ValueError("Invalid index file entry")
+                modes[name.decode("utf-8")] = mode
+            if set(modes) != allow:
+                print("Staged inventory differs from the release allowlist.")
+                return 1
+        except (ValueError, subprocess.CalledProcessError):
+            print("Unable to validate the staged release inventory.")
             return 1
 
         def read(name):
-            if modes.get(name) not in (b"100644", b"100755"):
-                raise ValueError("Only ordinary files may enter the release")
             return run_git("cat-file", "blob", ":" + name)
     else:
         allow = read_allowlist(ALLOWLIST.read_bytes())
@@ -155,7 +208,11 @@ def main():
             return path.read_bytes()
     counts = {}
     for name in sorted(files):
-        payload = read(name)
+        try:
+            payload = read(name)
+        except (OSError, ValueError, subprocess.CalledProcessError):
+            print("Unable to read a reviewed release file.")
+            return 1
         matches = scan_asset(name, payload)
         if git_blob_id(payload) in deny:
             matches.append("prohibited_historical_blob")
@@ -167,5 +224,3 @@ def main():
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-

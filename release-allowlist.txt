@@ -11,6 +11,7 @@ docs/screenshots/intake.png
 docs/screenshots/unavailable.png
 fixtures/fictional-intake.txt
 release-allowlist.txt
+requirements-lock-windows-py312.txt
 requirements-sanitized.txt
 sanitized_templates/shell.html
 security_scan.py
