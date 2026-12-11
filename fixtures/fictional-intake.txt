@@ -1,0 +1,6 @@
+FICTIONAL TEST FIXTURE
+
+This file was written for the portfolio demonstration.
+Example label: Sample document A.
+This paragraph tests local UTF-8 text intake without clinical content.
+

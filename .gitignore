@@ -1,0 +1,76 @@
+# Environment files
+.env
+.env.*
+
+# Private datasets and generated data
+*.csv
+datasets/
+data/
+private-inputs/
+outputs/
+reports/
+experiments/
+
+# Databases and trained models
+*.db
+*.sqlite
+*.sqlite3
+*.pkl
+*.joblib
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+ai_feedback_log.txt
+
+# Sanitized development data and prohibited release assets
+/instance/
+/runtime/
+/backups/
+/safepoints/
+/artifacts/
+/models/
+/model_versions/
+/private/
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.pdf
+*.docx
+*.xlsx
+*.xls
+*.csv
+*.jsonl
+*.log
+*.pkl
+*.pickle
+*.joblib
+*.onnx
+*.safetensors
+*.pem
+*.key
+*.crt
+*.pfx
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+/local-research-data/
+/local-output/
+/private-inputs/

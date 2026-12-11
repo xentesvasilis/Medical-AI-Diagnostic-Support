@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{{ section }} | Medical AI Diagnostic Support</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='portfolio.css') }}">
+</head>
+<body>
+<header><div class="bar">
+  <a class="brand" href="{{ url_for('home') }}">Medical AI Diagnostic Support</a>
+  <nav aria-label="Primary">
+    {% if authenticated %}
+      <a href="{{ url_for('dashboard') }}"{% if section == "Dashboard" %} aria-current="page"{% endif %}>Dashboard</a>
+      <a href="{{ url_for('ingest') }}"{% if section == "Document intake" %} aria-current="page"{% endif %}>Document intake</a>
+      <a href="{{ url_for('diagnostics') }}"{% if section == "Decision support" %} aria-current="page"{% endif %}>Decision support</a>
+      <form action="{{ url_for('logout') }}" method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}"><button class="sign-out" type="submit">Sign out</button>
+      </form>
+    {% else %}
+      <a href="{{ url_for('login') }}"{% if section == "Sign in" %} aria-current="page"{% endif %}>Sign in</a>
+    {% endif %}
+  </nav>
+</div></header>
+<main id="main">
+  <p class="eyebrow">Synthetic demonstration</p>
+  <h1>{{ section }}</h1>
+  {% if message %}<p role="status" class="status">{{ message }}</p>{% endif %}
+  {% if section == "Home" %}
+    <p class="lede">A local application shell for exploring authenticated document intake and decision-support workflows with fictional inputs.</p>
+    <a class="button" href="{{ url_for('dashboard') if authenticated else url_for('login') }}">{% if authenticated %}Open dashboard{% else %}Sign in{% endif %}</a>
+  {% elif section == "Dashboard" %}
+    <p class="lede">Validate a fictional text fixture or review the availability of model-backed features.</p>
+    <div class="grid">
+      <section class="panel"><h2>Document intake</h2><p>Check a synthetic UTF-8 text file. The application does not retain its contents.</p><a class="button" href="{{ url_for('ingest') }}">Open document intake</a></section>
+      <section class="panel"><h2>Decision support</h2><p>Diagnostic models, consensus, and model-backed explanations are unavailable in this demonstration.</p><a class="muted-link" href="{{ url_for('diagnostics') }}">View availability</a></section>
+    </div>
+  {% elif section == "Sign in" %}
+    <p class="lede">Use a synthetic account provisioned in this local checkout.</p>
+    <form class="panel single" method="post">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="control">Username <input name="username" required autocomplete="username" maxlength="64"></label>
+      <label class="control">Password <input name="password" type="password" required autocomplete="current-password" maxlength="128"></label>
+      <button type="submit">Sign in</button>
+    </form>
+  {% elif section == "Document intake" %}
+    <p class="lede">Only fictional UTF-8 text files up to 256 KiB are supported. Intake checks the file format and does not analyze it.</p>
+    <form class="panel single" method="post" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <label class="control">Synthetic text fixture <input type="file" name="document" accept=".txt,text/plain" required></label>
+      <label class="check"><input type="checkbox" name="synthetic" value="yes" required> I confirm this fixture contains synthetic data only.</label>
+      <button type="submit">Validate fixture</button>
+    </form>
+  {% elif section == "Decision support" %}
+    <p class="lede">This page does not produce predictions or clinical recommendations.</p>
+    <a class="muted-link" href="{{ url_for('dashboard') }}">Return to dashboard</a>
+  {% endif %}
+</main>
+<footer>Research prototype · Use synthetic files only</footer>
+</body>
+</html>
+

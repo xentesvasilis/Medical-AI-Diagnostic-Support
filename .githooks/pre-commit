@@ -1,0 +1,9 @@
+#!/bin/sh
+set -eu
+if [ -n "${MEDICAL_SCAN_PYTHON:-}" ]; then
+    exec "$MEDICAL_SCAN_PYTHON" -B security_scan.py --staged
+fi
+if python -c "import sys; sys.exit(sys.version_info < (3, 10))" >/dev/null 2>&1; then
+    exec python -B security_scan.py --staged
+fi
+exec py -3 -B security_scan.py --staged
